@@ -1,0 +1,122 @@
+# SweepLine Azure Batch: Phase 1 Notes
+
+Phase 1 goal: understand the workload before designing the cloud system around it.
+
+## Why this project
+
+This is my third cloud project. The first two (UniPath on Azure, and UniPath on Azure with Terraform) were VM-based: one long-running server, deployed, backed up and rebuilt. This one is different on purpose. It is **serverless and event-driven**: no VM to manage, containers start only when there is work, and the system has to stay correct when jobs fail or run twice.
+
+New skills this project adds:
+
+| Area | New for me |
+|---|---|
+| Compute | Azure Container Apps Jobs (event-triggered, scale to zero) |
+| Images | Azure Container Registry, building and pushing images |
+| Messaging | Azure Storage Queues, visibility timeouts, poison messages |
+| Reliability | Retries, idempotency under at-least-once delivery |
+| Identity | Managed identity + RBAC data roles instead of keys |
+| Monitoring | Log Analytics and KQL queries over job logs |
+
+## Environment
+
+- Windows with WSL Ubuntu, Docker Desktop (WSL integration), Azure CLI
+- WSL resources: about 7.6 GB RAM visible
+- CPU cores visible to WSL: about 12. Inferred from `top`, where one process at 100% showed as 8.3% of total CPU. Confirm with `nproc`.
+- Project path: `/mnt/c/Users/fahee/Downloads/simulation/SweepLine`
+  - TODO: move to `~/projects/SweepLine`. Paths under `/mnt/c` go through the Windows file bridge, which slows the run down.
+
+## The workload
+
+The simulation entrypoint is `scripts/study-case.ts`:
+
+```bash
+node --import tsx scripts/study-case.ts case=<case> seed=<seed> out=<file.json>
+```
+
+### 1. Inputs
+
+| Input | Meaning | Valid values |
+|---|---|---|
+| `case` | Which scenario to simulate | `reference`, `single`, `moon`, `deep`, `fouled`, `storm`, `tide`, `tear`, `tearSingle`, `tearBusy`, `tearBusySingle`, `leak10`, `leak10Single`, `pumps`, `debris`, `overload` |
+| | Sensitivity runs | `sens:<param>:<low\|high>`, where param is `slide`, `leak`, `snag`, `swim` or `flow` |
+| `seed` | Random seed for the bloom | Any integer |
+| `out` | Where to write the result | A file path |
+
+Each run simulates 3 hours of plant time, with and without SweepLine, for the same bloom.
+
+The existing local batch runner, `scripts/study-all.sh`, runs 28 cases 15 at a time with `xargs -P 15`. That is the job this project moves to Azure.
+
+### 2. Output
+
+- One JSON file per run
+- Size: **4.0 KB** (`ls -lh ref.json`)
+- Fields: the case name, the seed, the "with" and "without SweepLine" screen loads, the amount collected and released, and a time series.
+
+What this means for Azure: results are tiny, so storage cost is negligible. 10,000 results is about 40 MB in Blob Storage.
+
+### 3. Run time and resources
+
+| Measure | Result |
+|---|---|
+| Wall-clock time per case | **2 min 38 s** (`real 2m37.776s`), run from `/mnt/c` |
+| `user` vs `real` time | 2m39s vs 2m38s, nearly equal, so the job is **single-threaded** |
+| CPU in `top` | One `node` process at **100%**, so it uses **1 core** |
+| Memory in `top` | About **104 MB** resident (RES 106096 KB) |
+
+What this means for Azure: each job container needs only about **1 vCPU and 0.5 to 1 GB of RAM**. Parallelism comes from running many containers, not from making one container bigger.
+
+### 4. Determinism
+
+**Confirmed deterministic.** The same input run twice gave byte-identical files:
+
+```
+62c35700287b66b8b947ae229874e1bf6a47ed92bcd51a9506dfa0c41de728be  ref.json
+62c35700287b66b8b947ae229874e1bf6a47ed92bcd51a9506dfa0c41de728be  ref2.json
+```
+
+The same hash also came out on a different Linux machine, so the result depends only on `case` and `seed`, not on the machine. A container in Azure should produce exactly this hash for `reference` / `1000`. That gives a ready-made test that the cloud version is correct.
+
+Why it matters: if the same input always produces the same bytes, a retried or duplicated job cannot produce a *conflicting* result. At worst it produces an identical copy, which the storage layer can then refuse to write twice.
+
+### 5. Bad input
+
+```
+TypeError: Cannot read properties of undefined (reading 'over')
+    at scripts/study-case.ts:130:5
+exit code: 1
+```
+
+What happened: the script looks up the case name in its table of scenarios, gets nothing back, then crashes trying to read its settings. It does not say "unknown case". It just fails with a generic error.
+
+What this means for the design:
+- **Retrying can never fix it.** The same input will crash the same way every time.
+- **The exit code doesn't tell us why.** A bad case exits with `1`, the same code a real crash or a timeout would give. The worker can't look at the exit code and decide whether to retry.
+- **So the worker must validate the message before running the simulation**, against the list of valid cases above. Invalid messages go straight to a **poison queue** with the reason attached. Only failures *after* validation (crashes, timeouts, storage errors) get retried.
+
+Two kinds of failure:
+
+| Kind | Example | Action |
+|---|---|---|
+| Permanent | Unknown case, missing seed, not valid JSON | Poison queue immediately, no retry |
+| Transient | Container killed, Blob upload error, timeout | Retry with a limit; poison after N attempts |
+
+## Local cost estimate
+
+Target study: 14 scenarios × 200 seeds = **2,800 runs** at **158 s** each.
+
+```
+cpu time   = 2,800 × 158 s          = 442,400 s ≈ 123 CPU-hours
+laptop     = 442,400 s ÷ 10 parallel ≈ 44,240 s ≈ 12.3 hours  (laptop unusable meanwhile)
+cloud      = 2,800 ÷ 100 containers = 28 waves × 158 s ≈ 74 minutes
+```
+
+So the same study goes from about **half a day** on the laptop to about **an hour and a quarter** in the cloud, while the laptop stays free. The cloud bill is for the same 123 CPU-hours either way: more containers make it faster, not more expensive.
+
+(10 parallel assumes about 12 cores, leaving 2 for the system. Update once `nproc` is confirmed.)
+
+## Open questions for Phase 2 (design)
+
+- What goes in a queue message?
+- How is each result named in Blob Storage so a retry can't create a second copy?
+- Which failures should be retried, and which should go straight to a poison queue?
+- How long can one job run before the queue makes the message visible again?

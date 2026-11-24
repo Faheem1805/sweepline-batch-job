@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.log
+# local simulation outputs
+*.out.json
+ref*.json
