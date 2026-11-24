@@ -114,9 +114,43 @@ So the same study goes from about **half a day** on the laptop to about **an hou
 
 (10 parallel assumes about 12 cores, leaving 2 for the system. Update once `nproc` is confirmed.)
 
-## Open questions for Phase 2 (design)
+## Design (Phase 2)
 
-- What goes in a queue message?
-- How is each result named in Blob Storage so a retry can't create a second copy?
-- Which failures should be retried, and which should go straight to a poison queue?
-- How long can one job run before the queue makes the message visible again?
+### 1. Queue message
+
+A message carries only what identifies the job:
+
+```json
+{ "case": "storm", "seed": 1000 }
+```
+
+The output location is **not** in the message. If the submitter chose the path, two jobs could write to the same file, or a bad message could write anywhere in storage. The worker decides the path with a fixed rule (below).
+
+### 2. Result naming (idempotency key)
+
+```
+results/<sim-version>/<case>/<seed>.json      e.g. results/dab316d/storm/1000.json
+```
+
+- `case` + `seed` makes each result unique.
+- The simulation is deterministic, so the same job always produces the same file under the same name. A retried or duplicated job cannot create a second, different result.
+- `sim-version` is the SweepLine commit the image was built from, so results from a newer simulation never mix with old ones.
+- The upload is **create-only**: if the blob already exists, the write is refused and the job counts as already done.
+
+### 3. Failures and retries
+
+| Kind | Example | Action |
+|---|---|---|
+| Permanent | Unknown case, missing seed, not valid JSON | Poison queue immediately, no retry |
+| Transient | Container killed, Blob upload error, timeout | Retry, up to **3 attempts**, then poison queue |
+
+Why 3 attempts: a transient fault (a restart, a network blip) normally clears on the first retry. If a job fails three times in a row, it is probably not transient, and each extra attempt wastes about 158 s of compute. The worker checks the message's dequeue count: on the 4th delivery it moves the message to the poison queue with the reason attached.
+
+### 4. Visibility timeout
+
+- Starting value: **300 s**.
+- A run took 158 s on the laptop. On a smaller Azure container (for example 0.5 vCPU) it could take about twice as long, so 200 s would leave too little headroom.
+- While the simulation runs, the worker **renews the timeout about every 60 s**, so a slow run never makes the message reappear mid-job.
+- If the timeout did expire, a second container would run the same job. The result would still be correct (create-only upload with the same name), but the compute would be paid twice. Renewing prevents that waste.
+
+To confirm in Phase 4: the run time inside the real Azure container, and the job's replica timeout (it must be longer than the slowest run).
