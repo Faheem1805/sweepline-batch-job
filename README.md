@@ -39,7 +39,7 @@ Submit cases → Azure Storage Queue → Container Apps Job (Docker image from A
 | Managed identity + RBAC | Access to the queue and storage without keys |
 | Log Analytics | Job logs, failures and run times |
 
-Infrastructure is built through the Azure Portal, with every step documented and screenshotted in [docs/](docs/).
+Infrastructure is built and explored in the Azure Portal first, with every step screenshotted in [docs/](docs/). It is then codified as an Azure CLI script ([infra/deploy.sh](infra/deploy.sh)) and verified by redeploying from scratch into a separate resource group.
 
 ## Reliability
 
@@ -54,7 +54,7 @@ _To be filled in._
 - [x] 1. Workload analysis
 - [ ] 2. Design
 - [ ] 3. Worker and container, tested locally
-- [ ] 4. Azure resources (Portal)
+- [ ] 4. Azure resources (Portal, then CLI script verified by redeploy)
 - [ ] 5. Queue trigger and managed identity
 - [ ] 6. Failure tests
 - [ ] 7. Documentation and cost report
