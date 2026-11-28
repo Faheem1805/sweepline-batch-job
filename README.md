@@ -2,7 +2,7 @@
 
 Event-driven batch processing on Microsoft Azure. Simulation jobs are submitted to a queue, run in containers that start only when there is work, and write their results to cloud storage. The system stays correct when jobs fail, retry or arrive twice.
 
-> Status: in progress. Phases 1–2 done; Phase 3 (container) under way.
+> Status: in progress. Phases 1–3 done (worker and container tested locally); Phase 4 (Azure resources) next.
 
 ## The workload
 
@@ -43,7 +43,15 @@ Infrastructure is built and explored in the Azure Portal first, with every step 
 
 ## Reliability
 
-_To be filled in: retries, poison queue, idempotency under at-least-once delivery, and the failure tests._
+Azure Storage Queues deliver each message **at least once**, so the worker is built to be safe when a job runs twice or fails part-way:
+
+- **Idempotent results:** each result's name comes from the job (`<sim-version>/<case>/<seed>.json`), the simulation is deterministic, and the upload is create-only. A retry or duplicate can never produce a second or different result.
+- **Delete last:** the message is removed only after the result is stored, so a crash at any point means a retry, never a lost job.
+- **Retries with back-off:** transient failures retry after 30 s, 60 s, 120 s; after 3 attempts the message goes to a poison queue with the reason.
+- **Invalid requests** go straight to the poison queue, without retrying.
+- **Claim renewal:** long runs keep their message hidden, so a second worker doesn't start the same job.
+
+All of this is covered by an automated failure-test script, passing 19 of 19 checks locally: [docs/local-failure-tests.md](docs/local-failure-tests.md). The same scenarios will be repeated in Azure.
 
 ## Cost
 
@@ -53,7 +61,7 @@ _To be filled in._
 
 - [x] 1. Workload analysis
 - [x] 2. Design
-- [ ] 3. Worker and container, tested locally
+- [x] 3. Worker and container, tested locally
 - [ ] 4. Azure resources (Portal, then CLI script verified by redeploy)
 - [ ] 5. Queue trigger and managed identity
 - [ ] 6. Failure tests

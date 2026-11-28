@@ -211,6 +211,59 @@ Tooling lessons:
 - The **Windows** Azure CLI was being run from WSL (`which az` showed a `/mnt/c/...` path). Windows programs don't see Linux environment variables, so the connection string was ignored. Installed the Linux CLI in Ubuntu (`/usr/bin/az`).
 - `--query "[].[id,popReceipt]" -o tsv` prints both values on one line, so `read ID POP` can split them. `[0].[id,popReceipt]` prints them on separate lines and leaves `POP` empty. Always `echo` variables before using them.
 
-### Step 3 (next): the worker
+### Step 3: the worker
 
-The container must fetch its own job from the queue instead of taking `-e CASE=...`: claim a message, validate it, skip if the result exists, run, upload create-only, delete the message. Tested locally against Azurite before any Azure resources are created.
+`src/worker.ts`: one run = one job execution = one queue message.
+
+1. Claim one message, hidden from other workers for 300 s
+2. More than 3 attempts already? Move it to the poison queue
+3. Invalid (not JSON, unknown case, bad seed, extra fields)? Poison queue straight away
+4. Result already stored? Delete the message and stop, without re-running
+5. Run the simulation, renewing the claim every 100 s while it runs (`src/lease.ts`)
+6. Upload create-only (`If-None-Match: *`); a 409 means another execution stored the identical result first
+7. Delete the message, with the latest pop receipt
+
+Any failure in 5–7 leaves the message in the queue, hidden for 30 s, then 60 s, then 120 s, so it comes back for a retry.
+
+Supporting files: `src/cases.ts` (valid cases, message parsing, result naming), `src/simulation.ts` (runs the simulation as a child process, 15-minute timeout), `src/storage.ts` (connection by connection string locally or managed identity in Azure, JSON logging).
+
+**Failure tests:** `scripts/failure-tests.sh` runs every scenario from the brief against Azurite with the real simulation. **19 of 19 checks pass** (output in `docs/local-failure-tests.md`):
+
+| # | Scenario | Outcome |
+|---|---|---|
+| 1 | Normal job | Stored, same hash as the laptop |
+| 2 | Same job submitted again | Skipped without re-running |
+| 3 | Invalid request | Poison queue, never retried |
+| 4 | Crash on every attempt | 3 failures with growing waits, poisoned on the 4th delivery |
+| 5 | Upload fails once | Stored by attempt 2 |
+| 6 | Crash after upload, before delete | Redelivery recognised as done; one result |
+| 7 | Run longer than the visibility timeout | Claim renewed; no second worker started it |
+| 8 | Three jobs at once, two identical | Both copies ran; one upload won, the other got 409; one result |
+
+Test 8 shows why both safeguards are needed: the "already stored?" check saves compute, but two workers can pass it at the same moment, so the create-only upload is what actually guarantees one result.
+
+Fault injection (`"inject": "crash"` etc. in a message) is only accepted when `ALLOW_FAULTS=1`, so it can't be triggered in normal use.
+
+### Step 4: the worker in the image
+
+The Dockerfile now installs the simulation in `/app/sim` and the worker in `/app/worker`, and the container runs the worker instead of taking `CASE`/`SEED`.
+
+- Package files are copied before the code, so changing only `.ts` files reuses the cached `npm ci` layer (rebuild in seconds)
+- `npm ci --omit=dev` leaves TypeScript out of the image; `tsx` is a runtime dependency
+- Runs as the non-root `node` user
+
+**Tested** against Azurite from inside the container:
+
+```
+claimed → running → uploaded (68 s, 4,043 bytes) → completed
+dab316d/storm/4242.json
+```
+
+No `lease_renewed` lines: with a 300 s timeout the claim is renewed every 100 s, and this run finished in 68 s. Renewal was proven separately in failure test 7, with a 20 s timeout.
+
+Problems hit on the way:
+- **Inside a container, `127.0.0.1` is the container itself.** The worker reaches Azurite on the host through `host.docker.internal`.
+- **403 `AuthenticationFailed`:** the Azurite account key in the connection string was wrong (typed from memory). Clocks were checked first, since a clock more than 15 minutes off gives the same error. Fix: copy keys from the source, never by hand. In Azure this whole class of error goes away with managed identity.
+- The worker now logs Azure's status and error code (`"status":403,"azureCode":"AuthenticationFailed"`), not just "Unexpected status code".
+
+**Phase 3 complete.**
