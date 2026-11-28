@@ -2,7 +2,7 @@
 
 Event-driven batch processing on Microsoft Azure. Simulation jobs are submitted to a queue, run in containers that start only when there is work, and write their results to cloud storage. The system stays correct when jobs fail, retry or arrive twice.
 
-> Status: in progress. Phase 1 (workload analysis) done; Phase 2 (design) under way.
+> Status: in progress. Phases 1–2 done; Phase 3 (container) under way.
 
 ## The workload
 
@@ -10,13 +10,13 @@ The jobs are runs of the [SweepLine](https://github.com/bilal-feroz/SweepLine) s
 
 | Measured locally | |
 |---|---|
-| Time per run | ~158 s |
+| Time per run | ~66 s (in the container) |
 | CPU | 1 core (single-threaded) |
 | Memory | ~104 MB |
 | Output | 4 KB JSON |
 | Deterministic | Yes: same `case` + `seed` gives byte-identical output |
 
-A full study of 14 scenarios × 200 seeds is 2,800 runs, about 123 CPU-hours: roughly 12 hours on a laptop, or about 75 minutes on 100 parallel containers in Azure.
+A full study of 14 scenarios × 200 seeds is 2,800 runs, about 51 CPU-hours: roughly 5 hours on a laptop, or about 30 minutes on 100 parallel containers in Azure.
 
 Details: [NOTES.md](NOTES.md).
 
@@ -52,7 +52,7 @@ _To be filled in._
 ## Project phases
 
 - [x] 1. Workload analysis
-- [ ] 2. Design
+- [x] 2. Design
 - [ ] 3. Worker and container, tested locally
 - [ ] 4. Azure resources (Portal, then CLI script verified by redeploy)
 - [ ] 5. Queue trigger and managed identity

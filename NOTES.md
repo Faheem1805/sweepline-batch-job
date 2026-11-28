@@ -21,9 +21,9 @@ New skills this project adds:
 
 - Windows with WSL Ubuntu, Docker Desktop (WSL integration), Azure CLI
 - WSL resources: about 7.6 GB RAM visible
-- CPU cores visible to WSL: about 12. Inferred from `top`, where one process at 100% showed as 8.3% of total CPU. Confirm with `nproc`.
-- Project path: `/mnt/c/Users/fahee/Downloads/simulation/SweepLine`
-  - TODO: move to `~/projects/SweepLine`. Paths under `/mnt/c` go through the Windows file bridge, which slows the run down.
+- CPU cores visible to WSL: **12** (confirmed: `git` reports "using up to 12 threads"; `top` showed one busy process as 8.3% of total CPU)
+- Project paths: `~/projects/SweepLine` (simulation) and `~/projects/sweepline-batch-job` (this repo)
+  - Moved off `/mnt/c`, where every file access goes through the Windows file bridge. Copying `node_modules` from there took minutes; `rsync` without it took 2 s, and `npm ci` in `~` took 15 s.
 
 ## The workload
 
@@ -102,17 +102,17 @@ Two kinds of failure:
 
 ## Local cost estimate
 
-Target study: 14 scenarios × 200 seeds = **2,800 runs** at **158 s** each.
+Target study: 14 scenarios × 200 seeds = **2,800 runs** at **66 s** each (the container time, see Phase 3).
 
 ```
-cpu time   = 2,800 × 158 s          = 442,400 s ≈ 123 CPU-hours
-laptop     = 442,400 s ÷ 10 parallel ≈ 44,240 s ≈ 12.3 hours  (laptop unusable meanwhile)
-cloud      = 2,800 ÷ 100 containers = 28 waves × 158 s ≈ 74 minutes
+cpu time   = 2,800 × 66 s            = 184,800 s ≈ 51 CPU-hours
+laptop     = 184,800 s ÷ 10 parallel ≈ 18,480 s  ≈ 5.1 hours   (laptop unusable meanwhile)
+cloud      = 2,800 ÷ 100 containers  = 28 waves × 66 s ≈ 31 minutes
 ```
 
-So the same study goes from about **half a day** on the laptop to about **an hour and a quarter** in the cloud, while the laptop stays free. The cloud bill is for the same 123 CPU-hours either way: more containers make it faster, not more expensive.
+So the study goes from about **5 hours** on the laptop to about **half an hour** in the cloud, while the laptop stays free. The cloud bill is for the same 51 CPU-hours either way: more containers make it faster, not more expensive.
 
-(10 parallel assumes about 12 cores, leaving 2 for the system. Update once `nproc` is confirmed.)
+10 parallel = 12 cores minus 2 left for the system. Azure vCPUs may be slower than the laptop's, so the cloud figure is re-measured in Phase 4.
 
 ## Design (Phase 2)
 
@@ -154,3 +154,33 @@ Why 3 attempts: a transient fault (a restart, a network blip) normally clears on
 - If the timeout did expire, a second container would run the same job. The result would still be correct (create-only upload with the same name), but the compute would be paid twice. Renewing prevents that waste.
 
 To confirm in Phase 4: the run time inside the real Azure container, and the job's replica timeout (it must be longer than the slowest run).
+
+## Container (Phase 3)
+
+### Step 1: an image that runs one case
+
+`Dockerfile` builds `node:22-slim` + git, fetches SweepLine at the pinned commit `dab316d`, runs `npm ci`, and runs one case taken from environment variables:
+
+```bash
+docker build -t sweepline-sim .
+docker run --rm -e CASE=reference -e SEED=1000 -v "$PWD/out:/out" sweepline-sim
+```
+
+| Check | Result |
+|---|---|
+| Output | `out/reference-1000.json` |
+| Hash | `62c35700…728be`, **identical** to the laptop run and to a run on another machine |
+| Run time | **66 s** (`real 1m6.4s`) |
+
+Why 66 s and not the 158 s measured in Phase 1: the Phase 1 runs were from `/mnt/c`. The simulation loads hundreds of TypeScript files through `tsx` at start-up, and every file read crossed the Windows file bridge. Inside the container the code is on Linux's own filesystem.
+
+Note on `time docker run`: `user` and `sys` (0.03 s) only measure the `docker` command waiting, not the container's work, which runs in a separate process. Only `real` is meaningful here.
+
+Design points:
+- `ARG SIM_REF` (build time only) pins the simulation version; it is copied into `ENV SIM_REF` so the running container knows its version for result naming.
+- `ENV CASE` / `SEED` are how Container Apps will pass settings in.
+- Cleaning the apt cache in the same `RUN` keeps that image layer small.
+
+### Step 2 (next): the worker
+
+The container must fetch its own job from the queue instead of taking `-e CASE=...`: claim a message, validate it, skip if the result exists, run, upload create-only, delete the message. Tested locally against Azurite before any Azure resources are created.
