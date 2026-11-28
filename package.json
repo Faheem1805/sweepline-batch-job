@@ -1,0 +1,32 @@
+{
+  "name": "sweepline-batch-job",
+  "version": "0.1.0",
+  "description": "Queue worker that runs SweepLine simulation jobs on Azure Container Apps Jobs",
+  "scripts": {
+    "worker": "node --import tsx src/worker.ts",
+    "typecheck": "tsc"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Faheem1805/sweepline-batch-job.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Faheem1805/sweepline-batch-job/issues"
+  },
+  "homepage": "https://github.com/Faheem1805/sweepline-batch-job#readme",
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
+    "@azure/storage-queue": "^12.32.0",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}
