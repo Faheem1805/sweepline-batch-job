@@ -267,3 +267,54 @@ Problems hit on the way:
 - The worker now logs Azure's status and error code (`"status":403,"azureCode":"AuthenticationFailed"`), not just "Unexpected status code".
 
 **Phase 3 complete.**
+
+## Azure (Phase 4)
+
+Region: **UAE North** (West Europe was not accepting new customers for storage). Every resource is in `rg-sweepline`, tagged `project = sweepline-batch`. Budget: $10/month on the subscription, alerts at 25% and 50% (actual).
+
+| Resource | Name | Notes |
+|---|---|---|
+| Storage account | `stsweeplinefa01` | StorageV2, **LRS** (results can be regenerated, so geo-redundancy isn't needed), HTTPS only, no anonymous access. Queues `sim-jobs`, `sim-jobs-poison`; container `results` (private) |
+| Container registry | `acrsweeplinefa01` | Basic. Domain name label scope **Tenant Reuse** (`…-ggeehxfeduh4chbb.azurecr.io`) to prevent subdomain takeover after deletion. Admin user off. Image `sweepline-worker:998f9a6` (tagged with the git commit, not `latest`) |
+| Log Analytics | `log-sweepline` | Daily cap 0.1 GB as a cost safety net |
+| Managed identity | `id-sweepline` | User-assigned, so it exists (with permissions) before the job does |
+| Environment | `cae-sweepline` | **WorkloadProfiles** mode, Consumption profile only |
+| Job | `job-sweepline-worker` | Event trigger, polling 30 s, 0–10 executions, 1 vCPU / 2 Gi, replica timeout 900 s, platform retries **0** (the queue does the retries) |
+
+Created with `infra/container-apps.sh` (environment and job); everything else in the Portal.
+
+### Identity and permissions (least privilege)
+
+| Role | On | Lets the job |
+|---|---|---|
+| AcrPull | the registry | pull the image, nothing else |
+| Storage Queue Data Contributor | the storage account | claim, update and delete messages; scale rule reads queue length |
+| Storage Blob Data Contributor | the storage account | check for and upload results |
+
+`id-sweepline` is used for **all three** kinds of access: image pull (`--registry-identity`), the KEDA scale rule (`--scale-rule-identity`) and the worker itself (`AZURE_CLIENT_ID`). There are no keys, passwords or connection strings in the job. (Microsoft's tutorial uses a connection string for the scale rule.)
+
+Data-plane vs control-plane: "Data" roles work with contents (messages, blobs). Plain Contributor could delete the storage account but couldn't read a message. Side effect: my own Owner account can't read the result blobs, because it has no data role.
+
+### First run in Azure
+
+```
+20:57:30  claimed    attempt 1  {"case":"reference","seed":1000}
+20:57:30  running    → dab316d/reference/1000.json
+20:58:30  uploaded   60.2 s, 4,080 bytes
+20:58:30  completed
+```
+
+Queued → running in ~22 s (30 s polling + container start). 60 s per run on 1 vCPU, the same as the laptop, so the cost estimate stands. Output size matches the local run of the same job.
+
+### Problems hit, and fixes
+
+| Problem | Cause | Fix |
+|---|---|---|
+| "Region not accepting new customers" | West Europe at capacity for this subscription type | Moved to UAE North; check region for every resource type first |
+| Storage created as RA-GRS | Changing region in the Portal reset redundancy to its default | Changed to LRS in place; check Review + create every time |
+| `invalid reference format` on `docker build` | `az` had a saved default resource group (`trial1`), so `az acr show` found nothing and `$LOGIN_SERVER` was empty | `az config unset defaults.group`; always pass `-g` |
+| Role search empty / roles on wrong thing | Had created identities named after resources and opened IAM on the identity | One identity; assign roles on the **target** resource's IAM |
+| ACR roles | Registries can be in ABAC mode, where AcrPull is ignored | Checked Properties → mode was RBAC, so AcrPull is right |
+| Job deployment failed: "environment-level managed identity not supported on express environments" | The Portal defaulted the registry login to the environment's system identity, and new environments defaulted to **Express** mode | Used the CLI with `--registry-identity id-sweepline` |
+| "Job resources are not supported on express environments" | `--enable-workload-profiles` still produced `environmentMode: Express`. Found by reading the resource's properties | `--environment-mode WorkloadProfiles` (containerapp extension); the script now refuses to continue on an Express environment |
+| `InternalServerError` creating the job | Transient (same request succeeded on retry) | Retry; script made safe to rerun |

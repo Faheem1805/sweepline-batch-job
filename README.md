@@ -2,7 +2,7 @@
 
 Event-driven batch processing on Microsoft Azure. Simulation jobs are submitted to a queue, run in containers that start only when there is work, and write their results to cloud storage. The system stays correct when jobs fail, retry or arrive twice.
 
-> Status: in progress. Phases 1–3 done (worker and container tested locally); Phase 4 (Azure resources) next.
+> Status: in progress. Running in Azure: first job processed end to end with no keys or connection strings. Next: failure tests in Azure.
 
 ## The workload
 
@@ -36,7 +36,7 @@ Submit cases → Azure Storage Queue → Container Apps Job (Docker image from A
 | Azure Container Apps Jobs | Runs one container per queued job, scaling on queue length |
 | Azure Storage Queue | Holds pending jobs; failed ones reappear for retry |
 | Azure Blob Storage | Stores each result under a deterministic name |
-| Managed identity + RBAC | Access to the queue and storage without keys |
+| Managed identity + RBAC | One user-assigned identity for image pull, scale rule and worker: no keys anywhere |
 | Log Analytics | Job logs, failures and run times |
 
 Infrastructure is built and explored in the Azure Portal first, with every step screenshotted in [docs/](docs/). It is then codified as an Azure CLI script ([infra/deploy.sh](infra/deploy.sh)) and verified by redeploying from scratch into a separate resource group.
@@ -62,7 +62,7 @@ _To be filled in._
 - [x] 1. Workload analysis
 - [x] 2. Design
 - [x] 3. Worker and container, tested locally
-- [ ] 4. Azure resources (Portal, then CLI script verified by redeploy)
-- [ ] 5. Queue trigger and managed identity
+- [x] 4. Azure resources (Portal + CLI script for the environment and job)
+- [x] 5. Queue trigger and managed identity (keyless end to end)
 - [ ] 6. Failure tests
 - [ ] 7. Documentation and cost report
