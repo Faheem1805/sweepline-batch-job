@@ -23,3 +23,47 @@ export function isValidCase(name: unknown): name is string {
     ((SCENARIOS as readonly string[]).includes(name) || SENSITIVITY_PATTERN.test(name))
   );
 }
+
+/** One simulation job, as carried in a queue message: { "case": "storm", "seed": 1000 } */
+export interface Job {
+  case: string;
+  seed: number;
+}
+
+/**
+ * Turns a queue message's text into a Job, or throws an Error saying what is wrong with it.
+ * Only `case` and `seed` are allowed: the worker, not the sender, decides where results go.
+ */
+export function parseJob(text: string): Job {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('message is not valid JSON');
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw new Error('message must be a JSON object');
+  }
+  const fields = data as Record<string, unknown>;
+
+  const unknownFields = Object.keys(fields).filter((key) => key !== 'case' && key !== 'seed');
+  if (unknownFields.length > 0) throw new Error(`unknown field(s): ${unknownFields.join(', ')}`);
+
+  if (!isValidCase(fields.case)) throw new Error(`unknown case: ${JSON.stringify(fields.case)}`);
+
+  const seed = fields.seed;
+  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 2_147_483_647) {
+    throw new Error(`seed must be a whole number from 0 to 2147483647, got ${JSON.stringify(seed)}`);
+  }
+  return { case: fields.case, seed };
+}
+
+/**
+ * Where a job's result is stored, inside the results container: <sim-version>/<case>/<seed>.json
+ * e.g. dab316d/storm/1000.json. The same job always gets the same name (the idempotency key),
+ * and a new simulation version never overwrites old results.
+ */
+export function resultBlobName(simRef: string, job: Job): string {
+  const safeCase = job.case.replace(/:/g, '-'); // sens:swim:high → sens-swim-high
+  return `${simRef.slice(0, 7)}/${safeCase}/${job.seed}.json`;
+}
