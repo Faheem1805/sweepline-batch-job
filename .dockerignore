@@ -1,0 +1,7 @@
+node_modules
+.git
+out
+test-run.log
+docs
+scripts
+*.md
