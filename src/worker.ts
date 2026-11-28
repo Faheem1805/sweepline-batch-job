@@ -1,7 +1,7 @@
 /**
  * The worker: one run of this file = one job execution = one queue message.
  *
- * STEP 1 (yours): the same as your CLI experiment, in code.
+ * STEP 1: the same as the CLI experiment, in code.
  *   1. receive one message, hiding it for 30 seconds
  *   2. if there is none, log "queue_empty" and stop
  *   3. log what you got: its id, dequeueCount and text
@@ -22,9 +22,28 @@ import { ensureStorage, log, queue } from './storage';
 async function main() {
   await ensureStorage();
 
-  // TODO step 1: your code here
+  // 1. Ask the queue for one message, hidden from other workers for 30 seconds
+  const response = await queue.receiveMessages({ numberOfMessages: 1, visibilityTimeout: 30 });
+  const message = response.receivedMessageItems[0];
 
-  log('done');
+  // 2. Nothing waiting? Log it and stop.
+  if (!message) {
+    log('queue_empty');
+    return;
+  }
+
+  // 3. Show what we got
+  log('claimed', {
+    id: message.messageId,
+    attempt: message.dequeueCount,
+    text: message.messageText,
+  });
+
+  // 4. Delete it: needs the id and the pop receipt from this claim
+  await queue.deleteMessage(message.messageId, message.popReceipt);
+
+  // 5. Confirm
+  log('deleted', { id: message.messageId });
 }
 
 main().catch((error) => {
