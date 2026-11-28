@@ -37,14 +37,27 @@ echo "  workspace: $WORKSPACE_ID"
 echo "  identity:  $IDENTITY (client id $IDENTITY_CLIENT_ID)"
 echo "  image:     $LOGIN_SERVER/sweepline-worker:$TAG"
 
-echo "Creating environment $ENV_NAME (workload profiles, Consumption only)..."
+# New environments can default to "Express" mode, which does not support jobs, so set the mode explicitly.
+EXISTING_MODE=$(az containerapp env show -g "$RG" -n "$ENV_NAME" --query properties.environmentMode -o tsv 2>/dev/null || true)
+if [ "$EXISTING_MODE" = "Express" ]; then
+  echo "ERROR: $ENV_NAME already exists in Express mode, which can't run jobs. Delete it first:"
+  echo "  az containerapp env delete -g $RG -n $ENV_NAME --yes"
+  exit 1
+fi
+
+echo "Creating environment $ENV_NAME (workload profiles mode, Consumption only)..."
 az containerapp env create -g "$RG" -n "$ENV_NAME" -l "$LOCATION" \
+  --environment-mode WorkloadProfiles \
   --enable-workload-profiles true \
   --logs-destination log-analytics \
   --logs-workspace-id "$WORKSPACE_ID" \
   --logs-workspace-key "$WORKSPACE_KEY" \
   --tags project=sweepline-batch \
   --only-show-errors -o none
+
+MODE=$(az containerapp env show -g "$RG" -n "$ENV_NAME" --query properties.environmentMode -o tsv)
+echo "  environment mode: $MODE"
+[ "$MODE" != "Express" ] || { echo "ERROR: environment was created in Express mode; jobs are not supported there"; exit 1; }
 
 echo "Creating job $JOB_NAME..."
 # Every Azure access uses id-sweepline: pulling the image, reading the queue length (scale rule),
