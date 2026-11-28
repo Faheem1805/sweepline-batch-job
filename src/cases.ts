@@ -24,17 +24,27 @@ export function isValidCase(name: unknown): name is string {
   );
 }
 
+/**
+ * Faults the worker can fake, for the failure tests only (accepted only when ALLOW_FAULTS=1):
+ *   crash               fail every attempt, before the simulation runs → ends in the poison queue
+ *   fail-upload-once    the first attempt's upload fails; the retry succeeds
+ *   crash-after-upload  the first attempt stores the result, then dies before deleting the message
+ */
+export const FAULTS = ['crash', 'fail-upload-once', 'crash-after-upload'] as const;
+export type Fault = (typeof FAULTS)[number];
+
 /** One simulation job, as carried in a queue message: { "case": "storm", "seed": 1000 } */
 export interface Job {
   case: string;
   seed: number;
+  inject?: Fault;
 }
 
 /**
  * Turns a queue message's text into a Job, or throws an Error saying what is wrong with it.
  * Only `case` and `seed` are allowed: the worker, not the sender, decides where results go.
  */
-export function parseJob(text: string): Job {
+export function parseJob(text: string, allowFaults = false): Job {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -46,7 +56,8 @@ export function parseJob(text: string): Job {
   }
   const fields = data as Record<string, unknown>;
 
-  const unknownFields = Object.keys(fields).filter((key) => key !== 'case' && key !== 'seed');
+  const allowed = allowFaults ? ['case', 'seed', 'inject'] : ['case', 'seed'];
+  const unknownFields = Object.keys(fields).filter((key) => !allowed.includes(key));
   if (unknownFields.length > 0) throw new Error(`unknown field(s): ${unknownFields.join(', ')}`);
 
   if (!isValidCase(fields.case)) throw new Error(`unknown case: ${JSON.stringify(fields.case)}`);
@@ -55,7 +66,10 @@ export function parseJob(text: string): Job {
   if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 2_147_483_647) {
     throw new Error(`seed must be a whole number from 0 to 2147483647, got ${JSON.stringify(seed)}`);
   }
-  return { case: fields.case, seed };
+  if (fields.inject !== undefined && !(FAULTS as readonly string[]).includes(fields.inject as string)) {
+    throw new Error(`unknown inject: ${JSON.stringify(fields.inject)}`);
+  }
+  return { case: fields.case, seed, ...(fields.inject ? { inject: fields.inject as Fault } : {}) };
 }
 
 /**
