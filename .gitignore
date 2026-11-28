@@ -4,3 +4,4 @@ node_modules/
 # local simulation outputs
 *.out.json
 ref*.json
+out/
