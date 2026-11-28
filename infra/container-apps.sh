@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Creates the Container Apps environment and the event-driven job.
+#
+# Prerequisites (created in the Portal, see NOTES.md Phase 4):
+#   resource group, storage account + queues + results container, container registry with the image,
+#   Log Analytics workspace, user-assigned identity id-sweepline with AcrPull and the two Storage Data roles.
+#
+#   bash infra/container-apps.sh            # uses the image tag below
+#   TAG=abc1234 bash infra/container-apps.sh
+set -euo pipefail
+
+RG=rg-sweepline
+LOCATION=uaenorth
+ENV_NAME=cae-sweepline
+JOB_NAME=job-sweepline-worker
+STORAGE=stsweeplinefa01
+ACR=acrsweeplinefa01
+WORKSPACE=log-sweepline
+IDENTITY=id-sweepline
+TAG="${TAG:-998f9a6}"
+
+# --scale-rule-identity (keyless scaling) is in the containerapp extension, not the core CLI.
+az extension add --name containerapp --upgrade --only-show-errors
+
+echo "Looking up existing resources..."
+WORKSPACE_ID=$(az monitor log-analytics workspace show -g "$RG" -n "$WORKSPACE" --query customerId -o tsv)
+WORKSPACE_KEY=$(az monitor log-analytics workspace get-shared-keys -g "$RG" -n "$WORKSPACE" --query primarySharedKey -o tsv)
+IDENTITY_ID=$(az identity show -g "$RG" -n "$IDENTITY" --query id -o tsv)
+IDENTITY_CLIENT_ID=$(az identity show -g "$RG" -n "$IDENTITY" --query clientId -o tsv)
+LOGIN_SERVER=$(az acr show -g "$RG" -n "$ACR" --query loginServer -o tsv)
+
+# Stop now if any lookup came back empty (the lesson from $POP and $LOGIN_SERVER).
+for v in WORKSPACE_ID WORKSPACE_KEY IDENTITY_ID IDENTITY_CLIENT_ID LOGIN_SERVER; do
+  [ -n "${!v}" ] || { echo "ERROR: $v is empty"; exit 1; }
+done
+echo "  workspace: $WORKSPACE_ID"
+echo "  identity:  $IDENTITY (client id $IDENTITY_CLIENT_ID)"
+echo "  image:     $LOGIN_SERVER/sweepline-worker:$TAG"
+
+echo "Creating environment $ENV_NAME (workload profiles, Consumption only)..."
+az containerapp env create -g "$RG" -n "$ENV_NAME" -l "$LOCATION" \
+  --enable-workload-profiles true \
+  --logs-destination log-analytics \
+  --logs-workspace-id "$WORKSPACE_ID" \
+  --logs-workspace-key "$WORKSPACE_KEY" \
+  --tags project=sweepline-batch \
+  --only-show-errors -o none
+
+echo "Creating job $JOB_NAME..."
+# Every Azure access uses id-sweepline: pulling the image, reading the queue length (scale rule),
+# and the worker's own queue/blob calls (AZURE_CLIENT_ID). No keys or connection strings anywhere.
+az containerapp job create -g "$RG" -n "$JOB_NAME" \
+  --environment "$ENV_NAME" \
+  --workload-profile-name Consumption \
+  --trigger-type Event \
+  --replica-timeout 900 \
+  --replica-retry-limit 0 \
+  --replica-completion-count 1 \
+  --parallelism 1 \
+  --polling-interval 30 \
+  --min-executions 0 \
+  --max-executions 10 \
+  --scale-rule-name queue \
+  --scale-rule-type azure-queue \
+  --scale-rule-metadata "accountName=$STORAGE" "queueName=sim-jobs" "queueLength=1" \
+  --scale-rule-identity "$IDENTITY_ID" \
+  --mi-user-assigned "$IDENTITY_ID" \
+  --registry-server "$LOGIN_SERVER" \
+  --registry-identity "$IDENTITY_ID" \
+  --image "$LOGIN_SERVER/sweepline-worker:$TAG" \
+  --cpu 1 --memory 2Gi \
+  --env-vars "STORAGE_ACCOUNT=$STORAGE" "AZURE_CLIENT_ID=$IDENTITY_CLIENT_ID" "SIM_TIMEOUT_SECONDS=600" \
+  --tags project=sweepline-batch \
+  --only-show-errors -o none
+
+echo "Done. Job state:"
+az containerapp job show -g "$RG" -n "$JOB_NAME" \
+  --query "{state:properties.provisioningState, trigger:properties.configuration.triggerType, image:properties.template.containers[0].image}" -o table
