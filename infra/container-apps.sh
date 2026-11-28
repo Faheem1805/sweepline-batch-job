@@ -45,6 +45,9 @@ if [ "$EXISTING_MODE" = "Express" ]; then
   exit 1
 fi
 
+if [ -n "$EXISTING_MODE" ]; then
+  echo "Environment $ENV_NAME already exists ($EXISTING_MODE mode), reusing it."
+else
 echo "Creating environment $ENV_NAME (workload profiles mode, Consumption only)..."
 az containerapp env create -g "$RG" -n "$ENV_NAME" -l "$LOCATION" \
   --environment-mode WorkloadProfiles \
@@ -54,10 +57,15 @@ az containerapp env create -g "$RG" -n "$ENV_NAME" -l "$LOCATION" \
   --logs-workspace-key "$WORKSPACE_KEY" \
   --tags project=sweepline-batch \
   --only-show-errors -o none
+fi
 
 MODE=$(az containerapp env show -g "$RG" -n "$ENV_NAME" --query properties.environmentMode -o tsv)
 echo "  environment mode: $MODE"
 [ "$MODE" != "Express" ] || { echo "ERROR: environment was created in Express mode; jobs are not supported there"; exit 1; }
+
+# KEYLESS_SCALE=0 leaves out --scale-rule-identity (a Preview flag) to isolate API errors.
+SCALE_AUTH=(--scale-rule-identity "$IDENTITY_ID")
+[ "${KEYLESS_SCALE:-1}" = "1" ] || SCALE_AUTH=()
 
 echo "Creating job $JOB_NAME..."
 # Every Azure access uses id-sweepline: pulling the image, reading the queue length (scale rule),
@@ -76,7 +84,7 @@ az containerapp job create -g "$RG" -n "$JOB_NAME" \
   --scale-rule-name queue \
   --scale-rule-type azure-queue \
   --scale-rule-metadata "accountName=$STORAGE" "queueName=sim-jobs" "queueLength=1" \
-  --scale-rule-identity "$IDENTITY_ID" \
+  "${SCALE_AUTH[@]}" \
   --mi-user-assigned "$IDENTITY_ID" \
   --registry-server "$LOGIN_SERVER" \
   --registry-identity "$IDENTITY_ID" \
