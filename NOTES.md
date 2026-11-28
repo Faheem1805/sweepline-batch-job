@@ -181,6 +181,36 @@ Design points:
 - `ENV CASE` / `SEED` are how Container Apps will pass settings in.
 - Cleaning the apt cache in the same `RUN` keeps that image layer small.
 
-### Step 2 (next): the worker
+### Step 2: how a Storage Queue behaves (tested locally)
+
+Tested with the Azure CLI against **Azurite**, Microsoft's Azure Storage emulator, running in Docker on ports 10000 (Blob) and 10001 (Queue). No Azure account needed.
+
+```bash
+docker run --rm -p 10000:10000 -p 10001:10001 mcr.microsoft.com/azure-storage/azurite
+export AZURE_STORAGE_CONNECTION_STRING="UseDevelopmentStorage=true"
+az storage queue create --name sim-jobs
+az storage message put  --queue-name sim-jobs --content '{"case":"storm","seed":1000}'
+```
+
+| Step | `dequeueCount` | What happened |
+|---|---|---|
+| `put`, then `peek` twice | 0 | `peek` only looks: the message stays visible and is not claimed |
+| `get --visibility-timeout 30` | 1 | Claimed. Returns a `popReceipt` (the key needed to delete it) and hides it until `timeNextVisible` |
+| `peek` straight after | `[]` | Invisible to everyone else while claimed |
+| `peek` after 31 s | 1 | **Back in the queue**: what a worker crash looks like. Ready to retry |
+| `get` again | 2 | Attempt counter goes up on every claim: the worker uses this for the 3-attempt limit |
+| `delete` with the current `popReceipt` | | Gone for good; the other message in the queue was untouched |
+
+Findings that shape the worker:
+- **Delete only after the result is safely stored.** Until the delete, a crash just means the message comes back.
+- **`get` returned the oldest message first**, but Storage Queues only promise roughly first-in, first-out. Fine here: every job is independent.
+- **Messages expire after 7 days by default** (`expirationTime`), silently, with no error and no poison queue. Workers drain the queue in minutes, but a paused system would lose jobs. Use `--time-to-live -1` if jobs may wait longer.
+- **The pop receipt changes on every claim.** A slow worker whose timeout ran out can no longer delete a message another worker has since claimed. The worker must use its *latest* receipt after extending the timeout.
+
+Tooling lessons:
+- The **Windows** Azure CLI was being run from WSL (`which az` showed a `/mnt/c/...` path). Windows programs don't see Linux environment variables, so the connection string was ignored. Installed the Linux CLI in Ubuntu (`/usr/bin/az`).
+- `--query "[].[id,popReceipt]" -o tsv` prints both values on one line, so `read ID POP` can split them. `[0].[id,popReceipt]` prints them on separate lines and leaves `POP` empty. Always `echo` variables before using them.
+
+### Step 3 (next): the worker
 
 The container must fetch its own job from the queue instead of taking `-e CASE=...`: claim a message, validate it, skip if the result exists, run, upload create-only, delete the message. Tested locally against Azurite before any Azure resources are created.
