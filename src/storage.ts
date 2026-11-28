@@ -61,3 +61,18 @@ export async function ensureStorage() {
 export function log(event: string, details: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ time: new Date().toISOString(), event, ...details }));
 }
+
+/**
+ * Turns an error into loggable fields. Azure SDK errors carry the HTTP status and Azure's own
+ * error code (e.g. 403 + AuthenticationFailed), which say far more than the message alone.
+ */
+export function describeError(error: unknown): Record<string, unknown> {
+  const e = error as { message?: string; statusCode?: number; code?: string; details?: { errorCode?: string; message?: string } };
+  return {
+    error: e?.message ?? String(error),
+    ...(e?.statusCode ? { status: e.statusCode } : {}),
+    ...(e?.code ? { code: e.code } : {}),
+    ...(e?.details?.errorCode ? { azureCode: e.details.errorCode } : {}),
+    ...(e?.details?.message ? { azureMessage: String(e.details.message).split('\n')[0] } : {}),
+  };
+}

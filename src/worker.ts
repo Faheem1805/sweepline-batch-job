@@ -21,7 +21,7 @@ import type { DequeuedMessageItem } from '@azure/storage-queue';
 import { parseJob, resultBlobName, type Job } from './cases';
 import { Lease } from './lease';
 import { SIM_REF, runSimulation } from './simulation';
-import { ensureStorage, log, poisonQueue, queue, results } from './storage';
+import { describeError, ensureStorage, log, poisonQueue, queue, results } from './storage';
 
 /** How long a claimed message stays hidden; renewed every third of this while the job runs. */
 const VISIBILITY_TIMEOUT_SECONDS = Number(process.env.VISIBILITY_TIMEOUT_SECONDS ?? 300);
@@ -128,7 +128,7 @@ async function main(): Promise<number> {
     lease.stop();
     const retryInSeconds = RETRY_BASE_SECONDS * 2 ** (attempt - 1);
     await lease.hideFor(retryInSeconds);
-    log('failed', { ...context, error: (error as Error).message, retryInSeconds, durationMs: Date.now() - started });
+    log('failed', { ...context, ...describeError(error), retryInSeconds, durationMs: Date.now() - started });
     return 1;
   } finally {
     lease.stop();
@@ -139,7 +139,7 @@ main().then(
   (exitCode) => process.exit(exitCode),
   (error) => {
     // Something failed before a message was claimed (e.g. storage unreachable).
-    log('fatal', { error: String(error) });
+    log('fatal', describeError(error));
     process.exit(1);
   },
 );
