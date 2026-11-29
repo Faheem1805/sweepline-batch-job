@@ -54,7 +54,25 @@ flowchart LR
 | User-assigned managed identity + RBAC | AcrPull and Storage Data roles only (least privilege) |
 | Log Analytics | Structured worker logs, queried with KQL |
 
-The environment and job are created with [infra/container-apps.sh](infra/container-apps.sh); the other resources were built in the Azure Portal and are documented in [NOTES.md](NOTES.md#azure-phase-4).
+The first deployment was built in the Azure Portal (documented in [NOTES.md](NOTES.md#azure-phase-4)) and then codified as Azure CLI scripts.
+
+## Deploy
+
+```bash
+az login
+SUFFIX=fa02 bash infra/deploy.sh      # SUFFIX makes the storage and registry names globally unique
+```
+
+[`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It finishes with a **smoke test** that queues one real job and waits for its result.
+
+The scripted deployment goes one step further than the Portal one: **storage account keys are disabled**. Queues and the container are created through Azure Resource Manager, the job uses its managed identity, and you submit jobs with your own Microsoft Entra login:
+
+```bash
+az storage message put --account-name stsweeplinefa02 --auth-mode login \
+  --queue-name sim-jobs --content '{"case":"storm","seed":1000}'
+```
+
+Remove everything with `az group delete -n rg-sweepline-fa02 --yes`.
 
 ## Reliability
 
@@ -115,4 +133,4 @@ Container Apps includes a monthly free grant of 180,000 vCPU-seconds and 360,000
 - [x] 4. Azure resources (Portal + CLI script for the environment and job)
 - [x] 5. Queue trigger and managed identity (keyless end to end)
 - [x] 6. Failure tests (locally and in Azure)
-- [ ] 7. Documentation and cost report
+- [ ] 7. Documentation and cost report (diagram and cost done; full deploy script written, verification run pending)

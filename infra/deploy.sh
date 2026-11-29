@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Deploys the whole SweepLine batch system from scratch:
+#   resource group, storage (queues + results container), container registry + image,
+#   Log Analytics, managed identity + least-privilege roles, Container Apps environment + job,
+#   then a smoke test that runs one real job end to end.
+#
+#   SUFFIX=fa02 RG=rg-sweepline-cli bash infra/deploy.sh
+#
+# Run from the repo root in WSL, logged in with `az login`, with Docker running.
+# Storage keys are turned OFF: every data access uses Microsoft Entra ID (managed identity for the
+# job, your own login for submitting jobs).
+set -euo pipefail
+
+SUFFIX="${SUFFIX:?set SUFFIX to a short unique string, e.g. fa02 (storage and registry names are global)}"
+export RG="${RG:-rg-sweepline-$SUFFIX}"
+export LOCATION="${LOCATION:-uaenorth}"
+export STORAGE="stsweepline$SUFFIX"
+export ACR="acrsweepline$SUFFIX"
+export WORKSPACE="log-sweepline-$SUFFIX"
+export IDENTITY="id-sweepline-$SUFFIX"
+export ENV_NAME="cae-sweepline-$SUFFIX"
+export JOB_NAME="job-sweepline-$SUFFIX"
+export TAG="${TAG:-$(git rev-parse --short HEAD)}"
+SIM_REF="${SIM_REF:-dab316d3e4ae80fd096c95afefe9ecd24e99bb9b}"
+TAGS="project=sweepline-batch"
+SMOKE_TEST="${SMOKE_TEST:-1}"
+
+step() { echo; echo "== $*"; }
+SUB_ID=$(az account show --query id -o tsv)
+ME=$(az ad signed-in-user show --query id -o tsv)
+echo "Subscription $SUB_ID, resource group $RG in $LOCATION, image tag $TAG"
+
+step "1/9 Resource providers"
+for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.ContainerRegistry Microsoft.Storage Microsoft.ManagedIdentity; do
+  az provider register --namespace "$ns" -o none
+done
+
+step "2/9 Resource group"
+az group create -n "$RG" -l "$LOCATION" --tags "$TAGS" -o none
+
+step "3/9 Storage account (LRS, HTTPS only, no anonymous access, no shared keys)"
+az storage account create -g "$RG" -n "$STORAGE" -l "$LOCATION" \
+  --sku Standard_LRS --kind StorageV2 --https-only true --min-tls-version TLS1_2 \
+  --allow-blob-public-access false --allow-shared-key-access false \
+  --tags "$TAGS" -o none
+STORAGE_ID=$(az storage account show -g "$RG" -n "$STORAGE" --query id -o tsv)
+# Queues and container through Azure Resource Manager (control plane), so no storage keys are needed.
+for q in sim-jobs sim-jobs-poison; do
+  az rest --method put -o none \
+    --url "https://management.azure.com$STORAGE_ID/queueServices/default/queues/$q?api-version=2023-05-01" \
+    --body '{}'
+done
+az storage container-rm create --storage-account "$STORAGE" -g "$RG" -n results --public-access off -o none
+
+step "4/9 Container registry (Basic, Tenant Reuse DNS label, admin user off)"
+az acr create -g "$RG" -n "$ACR" -l "$LOCATION" --sku Basic \
+  --dnl-scope TenantReuse --role-assignment-mode rbac --admin-enabled false \
+  --tags "$TAGS" -o none
+ACR_ID=$(az acr show -g "$RG" -n "$ACR" --query id -o tsv)
+LOGIN_SERVER=$(az acr show -g "$RG" -n "$ACR" --query loginServer -o tsv)
+
+step "5/9 Build and push image $LOGIN_SERVER/sweepline-worker:$TAG"
+az acr login -n "$ACR" -g "$RG"
+docker build --build-arg SIM_REF="$SIM_REF" -t "$LOGIN_SERVER/sweepline-worker:$TAG" .
+docker push "$LOGIN_SERVER/sweepline-worker:$TAG"
+
+step "6/9 Log Analytics workspace (0.1 GB/day cap)"
+az monitor log-analytics workspace create -g "$RG" -n "$WORKSPACE" -l "$LOCATION" \
+  --quota 0.1 --retention-time 30 --tags "$TAGS" -o none
+
+step "7/9 Managed identity and least-privilege roles"
+az identity create -g "$RG" -n "$IDENTITY" -l "$LOCATION" --tags "$TAGS" -o none
+PRINCIPAL=$(az identity show -g "$RG" -n "$IDENTITY" --query principalId -o tsv)
+assign() {  # role, scope, principal, type
+  az role assignment create --role "$1" --scope "$2" \
+    --assignee-object-id "$3" --assignee-principal-type "$4" -o none --only-show-errors
+}
+assign "AcrPull"                        "$ACR_ID"     "$PRINCIPAL" ServicePrincipal
+assign "Storage Queue Data Contributor" "$STORAGE_ID" "$PRINCIPAL" ServicePrincipal
+assign "Storage Blob Data Contributor"  "$STORAGE_ID" "$PRINCIPAL" ServicePrincipal
+# You (the deployer) can submit jobs and read results with --auth-mode login, since keys are off.
+assign "Storage Queue Data Contributor" "$STORAGE_ID" "$ME" User
+assign "Storage Blob Data Reader"       "$STORAGE_ID" "$ME" User
+echo "Waiting 60 s for role assignments to take effect..."
+sleep 60
+
+step "8/9 Container Apps environment and job"
+bash "$(dirname "$0")/container-apps.sh"
+
+if [ "$SMOKE_TEST" = "1" ]; then
+  step "9/9 Smoke test: one real job end to end"
+  az storage message put --account-name "$STORAGE" --auth-mode login --queue-name sim-jobs \
+    --content '{"case":"reference","seed":1000}' -o none --only-show-errors
+  BLOB="${SIM_REF:0:7}/reference/1000.json"
+  for i in $(seq 1 30); do
+    if az storage blob exists --account-name "$STORAGE" --auth-mode login -c results -n "$BLOB" \
+         --query exists -o tsv --only-show-errors 2>/dev/null | grep -q true; then
+      echo "PASS: result stored at results/$BLOB after ~$((i * 10)) s"
+      break
+    fi
+    [ "$i" = 30 ] && { echo "FAIL: no result after 5 minutes. Check: az containerapp job execution list -g $RG -n $JOB_NAME -o table"; exit 1; }
+    sleep 10
+  done
+fi
+
+echo
+echo "Deployed. Delete everything with:  az group delete -n $RG --yes"

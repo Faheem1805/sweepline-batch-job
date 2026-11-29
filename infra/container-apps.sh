@@ -9,14 +9,15 @@
 #   TAG=abc1234 bash infra/container-apps.sh
 set -euo pipefail
 
-RG=rg-sweepline
-LOCATION=uaenorth
-ENV_NAME=cae-sweepline
-JOB_NAME=job-sweepline-worker
-STORAGE=stsweeplinefa01
-ACR=acrsweeplinefa01
-WORKSPACE=log-sweepline
-IDENTITY=id-sweepline
+# Defaults are the original deployment; infra/deploy.sh overrides them through the environment.
+RG="${RG:-rg-sweepline}"
+LOCATION="${LOCATION:-uaenorth}"
+ENV_NAME="${ENV_NAME:-cae-sweepline}"
+JOB_NAME="${JOB_NAME:-job-sweepline-worker}"
+STORAGE="${STORAGE:-stsweeplinefa01}"
+ACR="${ACR:-acrsweeplinefa01}"
+WORKSPACE="${WORKSPACE:-log-sweepline}"
+IDENTITY="${IDENTITY:-id-sweepline}"
 TAG="${TAG:-998f9a6}"
 
 # --scale-rule-identity (keyless scaling) is in the containerapp extension, not the core CLI.
