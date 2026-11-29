@@ -2,7 +2,7 @@
 
 Event-driven batch processing on Microsoft Azure. Simulation jobs are submitted to a queue, run in containers that start only when there is work, and write their results to cloud storage. The system stays correct when jobs fail, retry or arrive twice.
 
-> Status: in progress. Running in Azure: first job processed end to end with no keys or connection strings. Next: failure tests in Azure.
+> Status: running in Azure, keyless, with every failure scenario from the brief tested on the live system. Remaining: architecture diagram, cost report and full deploy script.
 
 ## The workload
 
@@ -51,7 +51,18 @@ Azure Storage Queues deliver each message **at least once**, so the worker is bu
 - **Invalid requests** go straight to the poison queue, without retrying.
 - **Claim renewal:** long runs keep their message hidden, so a second worker doesn't start the same job.
 
-All of this is covered by an automated failure-test script, passing 19 of 19 checks locally: [docs/local-failure-tests.md](docs/local-failure-tests.md). The same scenarios will be repeated in Azure.
+All of this is covered by an automated failure-test script, passing 19 of 19 checks locally ([docs/local-failure-tests.md](docs/local-failure-tests.md)), and was repeated on the live Azure system:
+
+| Test in Azure | Result |
+|---|---|
+| 10 jobs at once | All succeeded, up to 9 containers in parallel, **~4.9× faster** than one after another |
+| Duplicate submission | Skipped in 15 ms, no second run |
+| Invalid requests (3 kinds) | Poison queue on the first attempt, with the reason |
+| Crash on every attempt | 3 attempts with 30/60/120 s back-off, then poison queue |
+| Upload fails once | Succeeded on attempt 2 |
+| Crash after upload, before delete | Redelivered ~5 min later, recognised as done, one result |
+
+Details and timelines: [NOTES.md](NOTES.md#failure-tests-in-azure-phase-6).
 
 ## Cost
 
@@ -64,5 +75,5 @@ _To be filled in._
 - [x] 3. Worker and container, tested locally
 - [x] 4. Azure resources (Portal + CLI script for the environment and job)
 - [x] 5. Queue trigger and managed identity (keyless end to end)
-- [ ] 6. Failure tests
+- [x] 6. Failure tests (locally and in Azure)
 - [ ] 7. Documentation and cost report

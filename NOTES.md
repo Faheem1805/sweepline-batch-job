@@ -318,3 +318,48 @@ Queued → running in ~22 s (30 s polling + container start). 60 s per run on 1 
 | Job deployment failed: "environment-level managed identity not supported on express environments" | The Portal defaulted the registry login to the environment's system identity, and new environments defaulted to **Express** mode | Used the CLI with `--registry-identity id-sweepline` |
 | "Job resources are not supported on express environments" | `--enable-workload-profiles` still produced `environmentMode: Express`. Found by reading the resource's properties | `--environment-mode WorkloadProfiles` (containerapp extension); the script now refuses to continue on an Express environment |
 | `InternalServerError` creating the job | Transient (same request succeeded on retry) | Retry; script made safe to rerun |
+
+## Failure tests in Azure (Phase 6)
+
+All run on 2026-11-29 against the live job. Timings and events come from the worker's own log lines in Log Analytics (`ContainerAppConsoleLogs_CL`).
+
+### 1. Scale-out: 10 jobs at once
+Queued `storm` seeds 2001–2010. All 10 succeeded, each in its own container.
+
+| UTC | Event | Running at once |
+|---|---|---|
+| 09:48:00 | 1 claimed (first poll) | 1 |
+| 09:48:30–39 | 7 claimed (second poll) | 8 |
+| 09:48:59–49:00 | 1 done, 2 claimed (third poll) | 9 |
+| 09:50:10 | last one done | 0 |
+
+- Sum of run times: **631 s** (10.5 min) if run one after another
+- Wall clock, first claim to last completion: **2 min 10 s** → **~4.9× faster**, up to 9 containers at once
+- Run time per job unchanged under load: 58–74 s (mean ~63 s)
+
+Why not 10×: queuing 10 messages one `az` command at a time took ~20 s, so the 30 s polls saw them in three waves (1, 7, 2). The overhead is fixed per batch (~30–60 s), not per job, so for thousands of jobs the speedup approaches the concurrency limit (`max-executions = 10`). Raising that limit is the lever for a bigger study.
+
+### 2. Duplicate and invalid requests
+
+| Message | Outcome | Time |
+|---|---|---|
+| `storm / 2001` (already done) | `duplicate_skipped`, no simulation | 15 ms |
+| `{"case":"nonsense","seed":1}` | poisoned: `unknown case: "nonsense"` | 14 ms |
+| `hello` | poisoned: `message is not valid JSON` | 14 ms |
+| `{"case":"storm","seed":1,"out":"/x"}` | poisoned: `unknown field(s): out` | 16 ms |
+
+All on attempt 1: bad input is never retried. The poison queue keeps each message with its reason for a person to inspect.
+
+### 3. Crashes and retries (fault injection, `ALLOW_FAULTS=1` only during the test)
+
+**3001, crash on every attempt:** failed at 11:24:09, 11:25:09, 11:26:09 (back-off 30 s, 60 s, 120 s), then **poisoned on the 4th delivery** at 11:28:10 with "failed 3 attempts". Observed gaps (60, 60, 121 s) are longer than the back-off because a hidden message is only picked up at the next 30 s poll plus container start.
+
+**3002, upload fails once:** attempt 1 ran (62 s) and the upload failed; attempt 2 ran and **uploaded** at 11:27:12. No job lost.
+
+**3003, crash after upload, before delete:** attempt 1 stored the result at 11:25:19 and died without deleting the message. The message reappeared at 11:29:47 when its 300 s visibility timeout ran out; attempt 2 found the result and logged **`duplicate_skipped`**. One result, no second simulation. This is the at-least-once case from the brief.
+
+### Observation: executions that find nothing
+8 executions logged `queue_empty` during these tests. The scale rule counts messages at each poll, but a new container starts ~20–30 s later, by which time another execution may have claimed the message. The worker exits cleanly (code 0, under a second), so the cost is a few seconds of compute. Normal for event-driven jobs, and the reason the worker checks for an empty queue first.
+
+### Executions marked "Failed"
+Deliberate crashes exit with code 1, so Azure shows those executions as Failed. Platform retries are 0, so the **queue** (visibility timeout + back-off + dequeue count) does all retrying, in one place.
