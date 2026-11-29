@@ -377,3 +377,14 @@ Platform limits found while writing it:
 | **One Container Apps environment in the whole subscription** (`MaxNumberOfEnvironmentsInSubExceeded`). The per-region API showed 0 of 1 in Germany West Central, but creation still failed | The second real run, at step 8, after steps 1–7 had succeeded | Counts every environment in the subscription first. To redeploy, both old resource groups were deleted and the scripted deployment became the only one |
 | A resource group can't change region | The failed North Europe run left an empty `rg-sweepline-fa02` there | Refuses to continue if the group exists elsewhere |
 | `--query "[0].[a, b]" -o tsv` prints two lines, so `read` gets one value | Quota line printed `0 of  used` (blank limit). Same mistake as the `$POP` bug on day one | Uses `[?…].[a, b]` (a list of rows: one line) and validates both numbers |
+
+### Verification run (29 November 2026)
+
+`SUFFIX=fa03 LOCATION=uaenorth bash infra/deploy.sh`, starting with no Container Apps environment anywhere in the subscription:
+
+- Pre-flight passed. Steps 1–7 created the resource group, storage (shared keys off), registry, image, Log Analytics workspace, identity and roles.
+- Step 8: the environment was created in WorkloadProfiles mode. **Job creation returned `InternalServerError` (a transient Azure 500), and the script's retry after 20 s succeeded.** The same kind of 500 happened during the Portal build, which is why the retry was written.
+- Step 9 smoke test: queued `reference/1000`; **PASS**, with `results/dab316d/reference/1000.json` stored after about 120 s. That includes the first-ever image pull and container cold start.
+- Afterwards, `rg-sweepline-fa03` contains exactly six resources: storage, registry, workspace, identity, environment and job.
+
+The original Portal-built system had already been deleted to free the subscription's single environment slot, so this scripted deployment is now the only, live one.

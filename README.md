@@ -65,6 +65,8 @@ SUFFIX=fa03 LOCATION=uaenorth bash infra/deploy.sh   # SUFFIX makes storage/regi
 
 [`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It starts with **pre-flight checks** that stop before anything is created: Docker running, region allowed by the subscription's region policy, no resource-group region clash, a free Container Apps environment slot (student subscriptions allow one in the whole subscription), names available and finishes with a **smoke test** that queues one real job and waits for its result.
 
+**Verified:** a from-scratch run in UAE North on 29 November 2026 created all six resources and passed the smoke test, with the result stored about 120 s after the job was queued. Azure returned a transient `InternalServerError` on job creation, and the script's built-in retry handled it. This scripted deployment is now the live system.
+
 The scripted deployment goes one step further than the Portal one: **storage account keys are disabled**. Queues and the container are created through Azure Resource Manager, the job uses its managed identity, and you submit jobs with your own Microsoft Entra login:
 
 ```bash
@@ -123,7 +125,7 @@ Container Apps includes a monthly free grant of 180,000 vCPU-seconds and 360,000
 
 **Why 1 vCPU and not 0.5:** the simulation is single-threaded, so half a vCPU roughly doubles the run time. Cost per job is about the same either way, but results arrive twice as fast with 1 vCPU.
 
-**Cost controls:** a $10/month budget with alerts, scale to zero, `max-executions` capping parallelism, and deleting `rg-sweepline` removes every resource at once.
+**Cost controls:** a $10/month budget with alerts, scale to zero, `max-executions` capping parallelism, and deleting the resource group (`rg-sweepline-fa03`) removes every resource at once.
 
 ## Project phases
 
@@ -133,4 +135,4 @@ Container Apps includes a monthly free grant of 180,000 vCPU-seconds and 360,000
 - [x] 4. Azure resources (Portal + CLI script for the environment and job)
 - [x] 5. Queue trigger and managed identity (keyless end to end)
 - [x] 6. Failure tests (locally and in Azure)
-- [ ] 7. Documentation and cost report (diagram and cost done; full deploy script written, verification run pending)
+- [x] 7. Documentation, cost report and a one-command deploy script, verified by a from-scratch redeploy
