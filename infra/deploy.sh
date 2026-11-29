@@ -4,12 +4,16 @@
 #   Log Analytics, managed identity + least-privilege roles, Container Apps environment + job,
 #   then a smoke test that runs one real job end to end.
 #
-#   SUFFIX=fa02 RG=rg-sweepline-cli bash infra/deploy.sh
+#   SUFFIX=fa02 LOCATION=northeurope bash infra/deploy.sh
+#
+# Student subscriptions allow ONE Container Apps environment per region, so a second
+# deployment needs a region without one (the pre-flight step checks this first).
 #
 # Run from the repo root in WSL, logged in with `az login`, with Docker running.
 # Storage keys are turned OFF: every data access uses Microsoft Entra ID (managed identity for the
 # job, your own login for submitting jobs).
 set -euo pipefail
+cd "$(dirname "$0")/.."   # Docker builds from the repo root
 
 SUFFIX="${SUFFIX:?set SUFFIX to a short unique string, e.g. fa02 (storage and registry names are global)}"
 export RG="${RG:-rg-sweepline-$SUFFIX}"
@@ -29,6 +33,25 @@ step() { echo; echo "== $*"; }
 SUB_ID=$(az account show --query id -o tsv)
 ME=$(az ad signed-in-user show --query id -o tsv)
 echo "Subscription $SUB_ID, resource group $RG in $LOCATION, image tag $TAG"
+
+step "0/9 Pre-flight checks (nothing is created yet)"
+docker info >/dev/null 2>&1 || { echo "ERROR: Docker is not running"; exit 1; }
+QUOTA=$(az rest --method get -o tsv \
+  --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.App/locations/$LOCATION/usages?api-version=2024-03-01" \
+  --query "value[?name.value=='ManagedEnvironmentCount'] | [0].[usage, limit]")
+read -r ENV_USED ENV_LIMIT <<< "$QUOTA"
+echo "  Container Apps environments in $LOCATION: $ENV_USED of $ENV_LIMIT used"
+if [ "${ENV_USED:-0}" -ge "${ENV_LIMIT:-1}" ] && ! az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null; then
+  echo "ERROR: no free Container Apps environment slot in $LOCATION. Pick another region, e.g. LOCATION=northeurope"
+  exit 1
+fi
+[ "$(az storage account check-name -n "$STORAGE" --query nameAvailable -o tsv)" = "true" ] \
+  || az storage account show -g "$RG" -n "$STORAGE" -o none 2>/dev/null \
+  || { echo "ERROR: storage name $STORAGE is taken; choose another SUFFIX"; exit 1; }
+[ "$(az acr check-name -n "$ACR" --query nameAvailable -o tsv)" = "true" ] \
+  || az acr show -g "$RG" -n "$ACR" -o none 2>/dev/null \
+  || { echo "ERROR: registry name $ACR is taken; choose another SUFFIX"; exit 1; }
+echo "  Docker running, names available, quota OK"
 
 step "1/9 Resource providers"
 for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.ContainerRegistry Microsoft.Storage Microsoft.ManagedIdentity; do
@@ -53,9 +76,13 @@ done
 az storage container-rm create --storage-account "$STORAGE" -g "$RG" -n results --public-access off -o none
 
 step "4/9 Container registry (Basic, Tenant Reuse DNS label, admin user off)"
-az acr create -g "$RG" -n "$ACR" -l "$LOCATION" --sku Basic \
-  --dnl-scope TenantReuse --role-assignment-mode rbac --admin-enabled false \
-  --tags "$TAGS" -o none
+ACR_FLAGS=()
+ACR_HELP=$(az acr create --help 2>/dev/null)
+grep -q -- "--dnl-scope" <<< "$ACR_HELP" && ACR_FLAGS+=(--dnl-scope TenantReuse) \
+  || echo "  (this az version has no --dnl-scope; run 'az upgrade' for subdomain-takeover protection)"
+grep -q -- "--role-assignment-mode" <<< "$ACR_HELP" && ACR_FLAGS+=(--role-assignment-mode rbac)
+az acr create -g "$RG" -n "$ACR" -l "$LOCATION" --sku Basic --admin-enabled false \
+  "${ACR_FLAGS[@]}" --tags "$TAGS" -o none
 ACR_ID=$(az acr show -g "$RG" -n "$ACR" --query id -o tsv)
 LOGIN_SERVER=$(az acr show -g "$RG" -n "$ACR" --query loginServer -o tsv)
 
@@ -92,13 +119,18 @@ if [ "$SMOKE_TEST" = "1" ]; then
   az storage message put --account-name "$STORAGE" --auth-mode login --queue-name sim-jobs \
     --content '{"case":"reference","seed":1000}' -o none --only-show-errors
   BLOB="${SIM_REF:0:7}/reference/1000.json"
-  for i in $(seq 1 30); do
-    if az storage blob exists --account-name "$STORAGE" --auth-mode login -c results -n "$BLOB" \
-         --query exists -o tsv --only-show-errors 2>/dev/null | grep -q true; then
+  echo "  queued reference/1000; waiting for results/$BLOB (first run includes the image pull)..."
+  for i in $(seq 1 48); do
+    EXISTS=$(az storage blob exists --account-name "$STORAGE" --auth-mode login -c results -n "$BLOB" \
+               --query exists -o tsv --only-show-errors 2>/dev/null || true)
+    if [ "$EXISTS" = "true" ]; then
       echo "PASS: result stored at results/$BLOB after ~$((i * 10)) s"
       break
     fi
-    [ "$i" = 30 ] && { echo "FAIL: no result after 5 minutes. Check: az containerapp job execution list -g $RG -n $JOB_NAME -o table"; exit 1; }
+    if [ "$i" = 48 ]; then
+      echo "FAIL: no result after 8 minutes. Check: az containerapp job execution list -g $RG -n $JOB_NAME -o table"
+      exit 1
+    fi
     sleep 10
   done
 fi

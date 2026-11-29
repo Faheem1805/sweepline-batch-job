@@ -69,6 +69,7 @@ SCALE_AUTH=(--scale-rule-identity "$IDENTITY_ID")
 [ "${KEYLESS_SCALE:-1}" = "1" ] || SCALE_AUTH=()
 
 echo "Creating job $JOB_NAME..."
+create_job() {
 # Every Azure access uses id-sweepline: pulling the image, reading the queue length (scale rule),
 # and the worker's own queue/blob calls (AZURE_CLIENT_ID). No keys or connection strings anywhere.
 az containerapp job create -g "$RG" -n "$JOB_NAME" \
@@ -94,6 +95,9 @@ az containerapp job create -g "$RG" -n "$JOB_NAME" \
   --env-vars "STORAGE_ACCOUNT=$STORAGE" "AZURE_CLIENT_ID=$IDENTITY_CLIENT_ID" "SIM_TIMEOUT_SECONDS=600" \
   --tags project=sweepline-batch \
   --only-show-errors -o none
+}
+# Job creation once failed with a transient InternalServerError, so retry once.
+create_job || { echo "  job creation failed, retrying in 20 s..."; sleep 20; create_job; }
 
 echo "Done. Job state:"
 az containerapp job show -g "$RG" -n "$JOB_NAME" \
