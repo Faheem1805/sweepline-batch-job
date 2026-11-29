@@ -4,10 +4,10 @@
 #   Log Analytics, managed identity + least-privilege roles, Container Apps environment + job,
 #   then a smoke test that runs one real job end to end.
 #
-#   SUFFIX=fa02 LOCATION=germanywestcentral bash infra/deploy.sh
+#   SUFFIX=fa03 LOCATION=uaenorth bash infra/deploy.sh
 #
-# Student subscriptions allow ONE Container Apps environment per region, so a second
-# deployment needs a region without one (the pre-flight step checks this first).
+# Student subscriptions allow ONE Container Apps environment in the whole subscription and only a
+# few regions; the pre-flight step checks both before creating anything.
 #
 # Run from the repo root in WSL, logged in with `az login`, with Docker running.
 # Storage keys are turned OFF: every data access uses Microsoft Entra ID (managed identity for the
@@ -59,20 +59,37 @@ if [ -n "$RG_LOC" ] && [ "$RG_LOC" != "$LOCATION" ]; then
   exit 1
 fi
 
-# c) A free Container Apps environment slot in this region (student subscriptions: 1 per region).
-#    "[?...].[usage, limit]" is a list of rows, so tsv prints both numbers on ONE line.
-QUOTA=$(az rest --method get -o tsv \
-  --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.App/locations/$LOCATION/usages?api-version=2024-03-01" \
-  --query "value[?name.value=='ManagedEnvironmentCount'].[usage, limit]")
-read -r ENV_USED ENV_LIMIT <<< "$(tr '\t' ' ' <<< "$QUOTA")"
-if ! [[ "$ENV_USED" =~ ^[0-9]+$ && "$ENV_LIMIT" =~ ^[0-9]+$ ]]; then
-  echo "ERROR: could not read the Container Apps quota for $LOCATION (got: '$QUOTA')"
-  exit 1
-fi
-echo "  Container Apps environments in $LOCATION: $ENV_USED of $ENV_LIMIT used"
-if [ "$ENV_USED" -ge "$ENV_LIMIT" ] && ! az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null; then
-  echo "ERROR: no free Container Apps environment slot in $LOCATION. Pick another allowed region."
-  exit 1
+# c) A free Container Apps environment slot. Student subscriptions allow ONE environment in the
+#    whole subscription (MaxNumberOfEnvironmentsInSubExceeded), on top of a per-region quota.
+#    The per-region usages API doesn't show the subscription-wide limit, so count environments directly.
+MAX_ENVS="${MAX_ENVS:-1}"
+if az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null; then
+  echo "  environment $ENV_NAME already exists in $RG; it will be reused"
+else
+  EXISTING_ENVS=$(az containerapp env list --query "[].[name, resourceGroup, location]" -o tsv) \
+    || { echo "ERROR: could not list Container Apps environments (is 'az login' still valid?)"; exit 1; }
+  ENV_COUNT=$(grep -c . <<< "$EXISTING_ENVS" || true)
+  echo "  Container Apps environments in this subscription: $ENV_COUNT (limit $MAX_ENVS; set MAX_ENVS if yours is higher)"
+  if [ "$ENV_COUNT" -ge "$MAX_ENVS" ]; then
+    echo "ERROR: no free environment slot. Existing (name, resource group, region):"
+    sed 's/^/  /' <<< "$EXISTING_ENVS"
+    echo "Delete one (an environment being deleted still counts until it's gone), or reuse it."
+    exit 1
+  fi
+  #  ...and the per-region quota. "[?...].[usage, limit]" is a list of rows, so tsv prints ONE line.
+  QUOTA=$(az rest --method get -o tsv \
+    --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.App/locations/$LOCATION/usages?api-version=2024-03-01" \
+    --query "value[?name.value=='ManagedEnvironmentCount'].[usage, limit]")
+  read -r ENV_USED ENV_LIMIT <<< "$(tr '\t' ' ' <<< "$QUOTA")"
+  if ! [[ "$ENV_USED" =~ ^[0-9]+$ && "$ENV_LIMIT" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: could not read the Container Apps quota for $LOCATION (got: '$QUOTA')"
+    exit 1
+  fi
+  echo "  Container Apps environments in $LOCATION: $ENV_USED of $ENV_LIMIT used"
+  if [ "$ENV_USED" -ge "$ENV_LIMIT" ]; then
+    echo "ERROR: no free Container Apps environment slot in $LOCATION. Pick another allowed region."
+    exit 1
+  fi
 fi
 
 # d) Globally unique names still free (or already ours from an earlier run).

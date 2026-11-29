@@ -60,19 +60,19 @@ The first deployment was built in the Azure Portal (documented in [NOTES.md](NOT
 
 ```bash
 az login
-SUFFIX=fa02 LOCATION=germanywestcentral bash infra/deploy.sh   # SUFFIX makes storage/registry names globally unique
+SUFFIX=fa03 LOCATION=uaenorth bash infra/deploy.sh   # SUFFIX makes storage/registry names globally unique
 ```
 
-[`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It starts with **pre-flight checks** that stop before anything is created: Docker running, region allowed by the subscription's region policy, no resource-group region clash, a free Container Apps environment slot (student subscriptions allow one per region), names available and finishes with a **smoke test** that queues one real job and waits for its result.
+[`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It starts with **pre-flight checks** that stop before anything is created: Docker running, region allowed by the subscription's region policy, no resource-group region clash, a free Container Apps environment slot (student subscriptions allow one in the whole subscription), names available and finishes with a **smoke test** that queues one real job and waits for its result.
 
 The scripted deployment goes one step further than the Portal one: **storage account keys are disabled**. Queues and the container are created through Azure Resource Manager, the job uses its managed identity, and you submit jobs with your own Microsoft Entra login:
 
 ```bash
-az storage message put --account-name stsweeplinefa02 --auth-mode login \
+az storage message put --account-name stsweeplinefa03 --auth-mode login \
   --queue-name sim-jobs --content '{"case":"storm","seed":1000}'
 ```
 
-Remove everything with `az group delete -n rg-sweepline-fa02 --yes`.
+Remove everything with `az group delete -n rg-sweepline-fa03 --yes`.
 
 ## Reliability
 
