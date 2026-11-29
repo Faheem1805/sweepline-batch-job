@@ -22,24 +22,39 @@ Details: [NOTES.md](NOTES.md).
 
 ## Architecture
 
-_Diagram to come._
+```mermaid
+flowchart LR
+    U([Submit jobs<br/>az / script]) -->|"{case, seed}"| Q[(Storage Queue<br/>sim-jobs)]
+    Q -.->|queue length<br/>every 30 s| S{{KEDA scale rule}}
+    S -->|1 execution<br/>per message| J
+    R[(Container Registry<br/>sweepline-worker:commit)] -->|image pull| J
+    subgraph ENV [Container Apps environment · Consumption profile]
+        J[Job execution<br/>worker + simulation<br/>1 vCPU / 2 GiB]
+    end
+    J -->|claim · renew · delete| Q
+    J -->|invalid or 3 failures| P[(Poison queue<br/>sim-jobs-poison)]
+    J -->|create-only upload| B[(Blob Storage<br/>results/sim-version/case/seed.json)]
+    J -->|JSON log lines| L[(Log Analytics<br/>KQL)]
+    I[/Managed identity<br/>id-sweepline/] -. AcrPull .-> R
+    I -. Queue Data Contributor .-> Q
+    I -. Blob Data Contributor .-> B
+```
 
-```
-Submit cases → Azure Storage Queue → Container Apps Job (Docker image from ACR) → Blob Storage
-                       ↑ retry / poison queue                ↓
-                                     Log Analytics (KQL)
-```
+1. A job is a small queue message: `{"case": "storm", "seed": 1000}`.
+2. Every 30 s the **KEDA scale rule** reads the queue length and starts one **job execution** per waiting message (up to 10 at once). With an empty queue, nothing runs and nothing is billed.
+3. Each execution pulls the image, **claims one message**, validates it, runs the simulation, **uploads the result create-only**, and only then deletes the message.
+4. **One user-assigned managed identity** (`id-sweepline`) is used for the image pull, the scale rule and the worker. There are no keys, passwords or connection strings anywhere.
 
 | Service | Role |
 |---|---|
-| Azure Container Registry | Stores the worker image |
-| Azure Container Apps Jobs | Runs one container per queued job, scaling on queue length |
-| Azure Storage Queue | Holds pending jobs; failed ones reappear for retry |
+| Azure Container Registry (Basic) | Stores the worker image, tagged with the git commit |
+| Azure Container Apps Jobs (event-driven, Consumption) | Runs one container per queued job, scaling on queue length, scale to zero |
+| Azure Storage Queue | Holds pending jobs; failed ones reappear for retry; a separate poison queue keeps bad ones |
 | Azure Blob Storage | Stores each result under a deterministic name |
-| Managed identity + RBAC | One user-assigned identity for image pull, scale rule and worker: no keys anywhere |
-| Log Analytics | Job logs, failures and run times |
+| User-assigned managed identity + RBAC | AcrPull and Storage Data roles only (least privilege) |
+| Log Analytics | Structured worker logs, queried with KQL |
 
-Infrastructure is built and explored in the Azure Portal first, with every step screenshotted in [docs/](docs/). It is then codified as an Azure CLI script ([infra/deploy.sh](infra/deploy.sh)) and verified by redeploying from scratch into a separate resource group.
+The environment and job are created with [infra/container-apps.sh](infra/container-apps.sh); the other resources were built in the Azure Portal and are documented in [NOTES.md](NOTES.md#azure-phase-4).
 
 ## Reliability
 
@@ -66,7 +81,31 @@ Details and timelines: [NOTES.md](NOTES.md#failure-tests-in-azure-phase-6).
 
 ## Cost
 
-_To be filled in._
+Prices are UAE North pay-as-you-go retail (Azure Retail Prices API, November 2026).
+
+**Per job** (1 vCPU, 2 GiB, ~63 s):
+
+| Meter | Rate | Per job |
+|---|---|---|
+| vCPU, active | $0.000024 per vCPU-second | 63 vCPU-s → $0.00151 |
+| Memory | $0.000003 per GiB-second | 126 GiB-s → $0.00038 |
+| **Total** | | **~$0.0019 per job, ~$1.89 per 1,000 jobs** |
+
+Container Apps includes a monthly free grant of 180,000 vCPU-seconds and 360,000 GiB-seconds per subscription, which covers **~2,850 jobs a month at no cost**. The full 2,800-run study (14 scenarios × 200 seeds) fits inside it.
+
+**Fixed costs** (whether or not jobs run):
+
+| Item | Cost |
+|---|---|
+| Container Registry, Basic | $0.1666/day (~$5/month): the only fixed cost |
+| Container Apps environment | $0: Consumption profile only, with no Dedicated profiles, VNet, private endpoints or maintenance windows, so no environment management fee |
+| Storage, queues, Log Analytics | Cents: results are 4 KB each; Log Analytics has a 0.1 GB/day cap as a safety net |
+
+**Actual spend so far:** about **$0.08** for the whole build and all tests (almost all of it the registry's daily fee). Compute stayed inside the free grant.
+
+**Why 1 vCPU and not 0.5:** the simulation is single-threaded, so half a vCPU roughly doubles the run time. Cost per job is about the same either way, but results arrive twice as fast with 1 vCPU.
+
+**Cost controls:** a $10/month budget with alerts, scale to zero, `max-executions` capping parallelism, and deleting `rg-sweepline` removes every resource at once.
 
 ## Project phases
 
