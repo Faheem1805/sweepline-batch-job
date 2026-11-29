@@ -4,7 +4,7 @@
 #   Log Analytics, managed identity + least-privilege roles, Container Apps environment + job,
 #   then a smoke test that runs one real job end to end.
 #
-#   SUFFIX=fa02 LOCATION=northeurope bash infra/deploy.sh
+#   SUFFIX=fa02 LOCATION=germanywestcentral bash infra/deploy.sh
 #
 # Student subscriptions allow ONE Container Apps environment per region, so a second
 # deployment needs a region without one (the pre-flight step checks this first).
@@ -36,22 +36,53 @@ echo "Subscription $SUB_ID, resource group $RG in $LOCATION, image tag $TAG"
 
 step "0/9 Pre-flight checks (nothing is created yet)"
 docker info >/dev/null 2>&1 || { echo "ERROR: Docker is not running"; exit 1; }
-QUOTA=$(az rest --method get -o tsv \
-  --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.App/locations/$LOCATION/usages?api-version=2024-03-01" \
-  --query "value[?name.value=='ManagedEnvironmentCount'] | [0].[usage, limit]")
-read -r ENV_USED ENV_LIMIT <<< "$QUOTA"
-echo "  Container Apps environments in $LOCATION: $ENV_USED of $ENV_LIMIT used"
-if [ "${ENV_USED:-0}" -ge "${ENV_LIMIT:-1}" ] && ! az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null; then
-  echo "ERROR: no free Container Apps environment slot in $LOCATION. Pick another region, e.g. LOCATION=northeurope"
+
+# a) Region allowed? Student subscriptions only allow a few regions (policy sys.regionrestriction).
+ALLOWED=$(az rest --method get -o tsv \
+  --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.Authorization/policyAssignments/sys.regionrestriction?api-version=2023-04-01" \
+  --query "properties.parameters.listOfAllowedLocations.value" 2>/dev/null | tr '\t' '\n' || true)
+if [ -n "$ALLOWED" ]; then
+  if ! grep -qx "$LOCATION" <<< "$ALLOWED"; then
+    echo "ERROR: $LOCATION is not allowed on this subscription. Allowed regions:"
+    sed 's/^/  /' <<< "$ALLOWED"
+    exit 1
+  fi
+  echo "  region $LOCATION is allowed by the subscription's region policy"
+else
+  echo "  (no region policy found on this subscription; skipping that check)"
+fi
+
+# b) Resource group must not already exist in a different region (a group can't change region).
+RG_LOC=$(az group show -n "$RG" --query location -o tsv 2>/dev/null || true)
+if [ -n "$RG_LOC" ] && [ "$RG_LOC" != "$LOCATION" ]; then
+  echo "ERROR: resource group $RG already exists in $RG_LOC. Delete it (az group delete -n $RG --yes) or set RG=another-name"
   exit 1
 fi
+
+# c) A free Container Apps environment slot in this region (student subscriptions: 1 per region).
+#    "[?...].[usage, limit]" is a list of rows, so tsv prints both numbers on ONE line.
+QUOTA=$(az rest --method get -o tsv \
+  --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.App/locations/$LOCATION/usages?api-version=2024-03-01" \
+  --query "value[?name.value=='ManagedEnvironmentCount'].[usage, limit]")
+read -r ENV_USED ENV_LIMIT <<< "$(tr '\t' ' ' <<< "$QUOTA")"
+if ! [[ "$ENV_USED" =~ ^[0-9]+$ && "$ENV_LIMIT" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: could not read the Container Apps quota for $LOCATION (got: '$QUOTA')"
+  exit 1
+fi
+echo "  Container Apps environments in $LOCATION: $ENV_USED of $ENV_LIMIT used"
+if [ "$ENV_USED" -ge "$ENV_LIMIT" ] && ! az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null; then
+  echo "ERROR: no free Container Apps environment slot in $LOCATION. Pick another allowed region."
+  exit 1
+fi
+
+# d) Globally unique names still free (or already ours from an earlier run).
 [ "$(az storage account check-name -n "$STORAGE" --query nameAvailable -o tsv)" = "true" ] \
   || az storage account show -g "$RG" -n "$STORAGE" -o none 2>/dev/null \
   || { echo "ERROR: storage name $STORAGE is taken; choose another SUFFIX"; exit 1; }
 [ "$(az acr check-name -n "$ACR" --query nameAvailable -o tsv)" = "true" ] \
   || az acr show -g "$RG" -n "$ACR" -o none 2>/dev/null \
   || { echo "ERROR: registry name $ACR is taken; choose another SUFFIX"; exit 1; }
-echo "  Docker running, names available, quota OK"
+echo "  Docker running, region allowed, quota free, names available"
 
 step "1/9 Resource providers"
 for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.ContainerRegistry Microsoft.Storage Microsoft.ManagedIdentity; do

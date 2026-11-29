@@ -363,3 +363,16 @@ All on attempt 1: bad input is never retried. The poison queue keeps each messag
 
 ### Executions marked "Failed"
 Deliberate crashes exit with code 1, so Azure shows those executions as Failed. Platform retries are 0, so the **queue** (visibility timeout + back-off + dequeue count) does all retrying, in one place.
+
+## Deploy script (Phase 7)
+
+`infra/deploy.sh` rebuilds the whole system in a new resource group, then runs a smoke test. Dry-run with fake `az`/`docker` commands before the real run: the happy path and four failure paths (blocked region, resource-group region clash, full region, unreadable quota) all behave as intended, and every failure stops before creating anything.
+
+Platform limits found while writing it:
+
+| Limit | Found how | Script behaviour |
+|---|---|---|
+| **Allowed regions policy** (`sys.regionrestriction`): only `germanywestcentral`, `denmarkeast`, `uaenorth`, `italynorth`, `polandcentral`. A separate policy blocks West Europe. Not shown by `az policy assignment list` on day one | First real run was refused in North Europe (`RequestDisallowedByAzure`); found with a Resource Graph query on `policyresources` | Reads the policy and refuses a disallowed region up front |
+| **One Container Apps environment per region** (`ManagedEnvironmentCount` limit 1) | Read the `Microsoft.App/locations/<region>/usages` API | Checks for a free slot up front |
+| A resource group can't change region | The failed North Europe run left an empty `rg-sweepline-fa02` there | Refuses to continue if the group exists elsewhere |
+| `--query "[0].[a, b]" -o tsv` prints two lines, so `read` gets one value | Quota line printed `0 of  used` (blank limit). Same mistake as the `$POP` bug on day one | Uses `[?…].[a, b]` (a list of rows: one line) and validates both numbers |

@@ -60,10 +60,10 @@ The first deployment was built in the Azure Portal (documented in [NOTES.md](NOT
 
 ```bash
 az login
-SUFFIX=fa02 LOCATION=northeurope bash infra/deploy.sh   # SUFFIX makes storage/registry names globally unique
+SUFFIX=fa02 LOCATION=germanywestcentral bash infra/deploy.sh   # SUFFIX makes storage/registry names globally unique
 ```
 
-[`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It starts with **pre-flight checks** (Docker running, names available, a free Container Apps environment slot: student subscriptions allow one per region) and finishes with a **smoke test** that queues one real job and waits for its result.
+[`infra/deploy.sh`](infra/deploy.sh) creates everything from scratch: resource group, storage (queues and results container), registry, image build and push, Log Analytics, the managed identity with its three roles, then the Container Apps environment and job ([`infra/container-apps.sh`](infra/container-apps.sh)). It starts with **pre-flight checks** that stop before anything is created: Docker running, region allowed by the subscription's region policy, no resource-group region clash, a free Container Apps environment slot (student subscriptions allow one per region), names available and finishes with a **smoke test** that queues one real job and waits for its result.
 
 The scripted deployment goes one step further than the Portal one: **storage account keys are disabled**. Queues and the container are created through Azure Resource Manager, the job uses its managed identity, and you submit jobs with your own Microsoft Entra login:
 
